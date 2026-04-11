@@ -1,0 +1,72 @@
+LINE — Demo Script (~90 seconds)
+==================================
+
+SPEAKERS: Joey, Sean, Blorq, Thor (audience participant)
+
+
+[0:00] JOEY
+Everyone learns lines the same way. Read, repeat, beg a friend
+to help. Line is an AI scene partner that does it for you.
+
+[0:10] SEAN
+Upload any script. Pick your role. Hit rehearse. Line plays
+everyone else and listens to you in real time.
+
+[0:20] BLORQ
+If you get stuck, it prompts you. After each run, it shows you
+exactly which lines you dropped. Let me show you.
+
+[0:30] BLORQ — Live Demo
+I'm Romeo. Line is Juliet.
+
+[Line speaks Juliet's cue]
+[Blorq responds — nails it]
+
+[0:40] JOEY
+Clean. Now watch what happens when he gets stuck.
+
+[Line speaks next cue]
+[Blorq hesitates]
+[Line prompts with first few words]
+[Blorq finishes the line]
+
+[0:50] SEAN
+That prompt was automatic. It heard the silence and stepped in.
+
+[0:55] JOEY
+Thor — want to try? You're Juliet. Your lines are on the card.
+Try from memory. If you get stuck, just pause.
+
+[Thor attempts line — Line responds and prompts as needed]
+
+[1:10] JOEY
+First time. No setup. Already coaching him through.
+
+[1:15] BLORQ
+Built on Gemini Flash live audio. Sub-second turn-taking.
+Not just for actors — speakers, language learners, students.
+
+[1:25] SEAN
+Line. The most patient scene partner you've ever had.
+
+
+-------------------------------------------------------------------
+THOR'S CARD
+-------------------------------------------------------------------
+
+Your line:
+
+  "O Romeo, Romeo, wherefore art thou Romeo? Deny thy father
+   and refuse thy name, or if thou wilt not, be but sworn my
+   love, and I'll no longer be a Capulet."
+
+Just try from memory. If you pause, Line will help.
+-------------------------------------------------------------------
+
+
+NOTES
+- Ask Thor beforehand. If no, Blorq does both demo sections.
+- You win either way: smooth = product works, stumble = prompting
+  feature shines.
+- Print the card. Hand it to Thor before you start.
+- App on screen before Joey speaks.
