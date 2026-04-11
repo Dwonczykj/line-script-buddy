@@ -66,10 +66,15 @@ let isScriptedPlaybackActive = false;
 let interruptedScriptLine = false;
 let hasPlayedSessionIntro = false;
 let hasUserSpokenThisTurn = false;
+let lastMicActivityAt = 0;
 let isSessionStarting = false;
 let liveUserTranscript = '';
 let finalUserTranscript = '';
 let transcriptMatchedLine: ScriptLine | null = null;
+
+const MIC_STREAM_THRESHOLD = 0.03;
+const MIC_STREAM_HOLD_MS = 450;
+const MIC_INTERRUPT_THRESHOLD = 0.045;
 
 // --- Step 1: Setup — parse starts immediately on file upload ---
 
@@ -339,17 +344,21 @@ async function startSession(): Promise<void> {
         if (audioChunkCount <= 3 || audioChunkCount % 100 === 0) {
           console.log('[LSB] Sending mic audio chunk #' + audioChunkCount, `(${b64.length} bytes b64)`);
         }
-        if (isScriptedPlaybackActive && (audio?.getInputLevel() ?? 0) > 0.035) {
+        const inputLevel = getMicInputLevel();
+        const shouldStream = shouldStreamMicAudio(inputLevel);
+        if (isScriptedPlaybackActive && inputLevel > MIC_INTERRUPT_THRESHOLD) {
           console.log('[LSB] User interrupted scripted playback');
           stopScriptedPlayback(true);
           setAgentListening(true);
           setStatus('Listening — Interrupted', 'connected');
           setBadge('Listening', 'listening');
         }
-        if (getScriptSession()?.isUserTurn() && (audio?.getInputLevel() ?? 0) > 0.02) {
+        if (getScriptSession()?.isUserTurn() && shouldStream) {
           hasUserSpokenThisTurn = true;
         }
-        gemini?.sendAudio(b64);
+        if (shouldStream) {
+          gemini?.sendAudio(b64);
+        }
       }
     };
 
@@ -443,7 +452,9 @@ async function startDebugSession(): Promise<void> {
         if (audioChunkCount <= 3 || audioChunkCount % 100 === 0) {
           console.log('[LSB] Sending debug mic audio chunk #' + audioChunkCount, `(${b64.length} bytes b64)`);
         }
-        gemini?.sendAudio(b64);
+        if (shouldStreamMicAudio()) {
+          gemini?.sendAudio(b64);
+        }
       }
     };
 
@@ -480,6 +491,19 @@ function clearUserSpeechTracking(): void {
   liveUserTranscript = '';
   finalUserTranscript = '';
   transcriptMatchedLine = null;
+}
+
+function getMicInputLevel(): number {
+  return audio?.getInputLevel() ?? 0;
+}
+
+function shouldStreamMicAudio(inputLevel = getMicInputLevel()): boolean {
+  if (inputLevel >= MIC_STREAM_THRESHOLD) {
+    lastMicActivityAt = Date.now();
+    return true;
+  }
+
+  return Date.now() - lastMicActivityAt <= MIC_STREAM_HOLD_MS;
 }
 
 function escapeHtml(text: string): string {
@@ -789,6 +813,7 @@ function endSession(): void {
   hasUserSpokenThisTurn = false;
   clearUserSpeechTracking();
   hasPlayedSessionIntro = false;
+  lastMicActivityAt = 0;
 
   muteBtn.classList.remove('muted');
   micOn.hidden = false;

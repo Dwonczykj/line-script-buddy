@@ -29,7 +29,13 @@ export class AudioManager {
 
   async startMic(): Promise<void> {
     this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: { sampleRate: 16000, channelCount: 1, echoCancellation: true },
+      audio: {
+        sampleRate: 16000,
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: false,
+      },
     });
 
     this.inputCtx = new AudioContext({ sampleRate: 16000 });
