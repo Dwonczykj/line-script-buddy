@@ -20,8 +20,8 @@ export class Visualizer {
   private w: number;
   private h: number;
   private animId = 0;
-  private smoothInput = 0;
   private smoothOutput = 0;
+  private smoothInput = 0;
   private time = 0;
   private blobs: Blob[];
   private getLevel: () => { input: number; output: number };
@@ -66,10 +66,12 @@ export class Visualizer {
     const cy = this.h / 2;
     const { input, output } = this.getLevel();
 
-    // Smooth audio levels
-    this.smoothInput += (input - this.smoothInput) * 0.15;
+    // Respond to whichever is louder — mic input (user speaking) or agent output
     this.smoothOutput += (output - this.smoothOutput) * 0.12;
-    const level = Math.max(this.smoothInput * 0.5, this.smoothOutput);
+    this.smoothInput += (input - this.smoothInput) * 0.15;
+    const outputLevel = this.outputLevelToVisualLevel(this.smoothOutput);
+    const inputLevel = this.outputLevelToVisualLevel(this.smoothInput) * 0.6; // gentler for mic
+    const level = Math.max(outputLevel, inputLevel, 0.05); // minimum idle pulse
 
     this.time += 0.016; // ~60fps timestep
 
@@ -84,6 +86,11 @@ export class Visualizer {
 
     // Glass overlay for depth
     this.drawGlassOverlay(ctx, cx, cy, level);
+  }
+
+  private outputLevelToVisualLevel(output: number): number {
+    const db = output > 0.001 ? Math.max(-60, 20 * Math.log10(output)) : -60;
+    return Math.min(1, Math.max(0, (db + 60) / 60));
   }
 
   private drawGlow(

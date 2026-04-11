@@ -1,4 +1,5 @@
 import { AudioManager } from './audio-manager';
+import { DebugGeminiSession } from './debug-gemini-session';
 import { GeminiSession } from './gemini-session';
 import { Visualizer } from './visualizer';
 import { parseScript, type ParsedScript, type ScriptLine } from './script-parser';
@@ -14,6 +15,7 @@ const uploadLabel = document.getElementById('upload-label')!;
 const uploadText = uploadLabel.querySelector('.upload-text')!;
 const instructionsInput = document.getElementById('instructions') as HTMLTextAreaElement;
 const startBtn = document.getElementById('start-btn') as HTMLButtonElement;
+const debugStartBtn = document.getElementById('debug-start-btn') as HTMLButtonElement;
 const envWarning = document.getElementById('env-warning') as HTMLParagraphElement;
 
 // Role select
@@ -32,6 +34,8 @@ const chatInput = document.getElementById('chat-input') as HTMLInputElement;
 const sendBtn = document.getElementById('send-btn') as HTMLButtonElement;
 const stopBtn = document.getElementById('stop-btn') as HTMLButtonElement;
 const lineIndicator = document.getElementById('line-indicator')!;
+const sessionBadge = document.getElementById('session-status-badge')!;
+const badgeLabel = document.getElementById('badge-label')!;
 const micMeter = document.getElementById('mic-meter')!;
 const micMeterFill = document.getElementById('mic-meter-fill')!;
 const micMeterLabel = document.getElementById('mic-meter-label')!;
@@ -43,7 +47,9 @@ console.log('[LSB] OpenAI key:', openaiKey ? `${openaiKey.slice(0, 8)}...` : 'MI
 
 if (!geminiKey || !openaiKey) {
   envWarning.hidden = false;
-  envWarning.textContent = `Missing: ${!openaiKey ? 'VITE_OPENAI_API_KEY' : ''}${!openaiKey && !geminiKey ? ' & ' : ''}${!geminiKey ? 'VITE_GEMINI_API_KEY' : ''} in .env — restart dev server after adding`;
+  envWarning.textContent = !geminiKey
+    ? 'Missing VITE_GEMINI_API_KEY in .env — all voice sessions need it'
+    : 'Missing VITE_OPENAI_API_KEY in .env — script sessions need it, but debug voice still works';
 }
 
 // --- State ---
@@ -51,17 +57,19 @@ let scriptText = '';
 let parsedScript: ParsedScript | null = null;
 let selectedRole = '';
 let audio: AudioManager | null = null;
-let gemini: GeminiSession | null = null;
+let gemini: GeminiSession | DebugGeminiSession | null = null;
 let viz: Visualizer | null = null;
 let outputSampleRate = 24000;
 let isMuted = false;
 let micMeterAnimId = 0;
 let isParsing = false;
+let isDebugSession = false;
 
 // --- Step 1: Setup — parse starts immediately on file upload ---
 
 function updateStartBtn(): void {
   startBtn.disabled = !(geminiKey && openaiKey && parsedScript && selectedRole);
+  debugStartBtn.disabled = !geminiKey;
 }
 
 fileInput.addEventListener('change', () => {
@@ -134,15 +142,18 @@ async function beginParsing(): Promise<void> {
 }
 
 startBtn.addEventListener('click', startSession);
+debugStartBtn.addEventListener('click', startDebugSession);
 
 // --- Step 3: Voice session ---
 
 async function startSession(): Promise<void> {
   if (!parsedScript || !selectedRole) return;
+  isDebugSession = false;
 
   roleSelectEl.hidden = true;
   sessionEl.hidden = false;
   setStatus('Requesting microphone...', 'connecting');
+  setBadge('Requesting mic...', 'connecting');
   updateLineIndicator(parsedScript.lines[0]);
 
   try {
@@ -151,6 +162,7 @@ async function startSession(): Promise<void> {
     await audio.startMic();
     console.log('[LSB] Mic started OK');
     setStatus('Connecting to Gemini...', 'connecting');
+    setBadge('Connecting...', 'connecting');
 
     gemini = new GeminiSession(
       geminiKey,
@@ -160,10 +172,13 @@ async function startSession(): Promise<void> {
       {
         onConnected: () => {
           console.log('[LSB] Gemini connected!');
-          const line = gemini!.getCurrentLine();
+          const session = getScriptSession();
+          if (!session) return;
+          const line = session.getCurrentLine();
           console.log('[LSB] First line:', line.speaker, '-', line.text.slice(0, 50));
-          console.log('[LSB] Is user turn:', gemini!.isUserTurn());
-          setStatus(gemini!.isUserTurn() ? 'Connected — Your turn' : 'Connected — Coach is speaking', 'connected');
+          console.log('[LSB] Is user turn:', session.isUserTurn());
+          setStatus(session.isUserTurn() ? 'Connected — Your turn' : 'Connected — Coach is speaking', 'connected');
+          setBadge(session.isUserTurn() ? 'Listening' : 'Speaking', session.isUserTurn() ? 'listening' : 'speaking');
           micMeter.hidden = false;
           startMicMeter();
           updateLineIndicator(line);
@@ -176,26 +191,33 @@ async function startSession(): Promise<void> {
             audio?.initPlayback(rate);
           }
           audio?.playChunk(b64);
+          setAgentListening(false);
           setStatus('Coach is speaking...', 'connected');
+          setBadge('Speaking', 'speaking');
         },
         onText: (text: string) => {
           console.log('[Gemini]', text);
         },
         onTurnComplete: () => {
-          console.log('[LSB] Turn complete. User turn:', gemini?.isUserTurn(), '| Cursor:', gemini?.getCursor());
+          const session = getScriptSession();
+          console.log('[LSB] Turn complete. User turn:', session?.isUserTurn(), '| Cursor:', session?.getCursor());
           // Agent finished speaking — advance cursor
-          if (gemini && !gemini.isUserTurn()) {
-            gemini.advanceCursor();
+          if (session && !session.isUserTurn()) {
+            session.advanceCursor();
           }
-          setStatus(gemini?.isUserTurn() ? 'Listening — Your turn' : 'Coach is speaking...', 'connected');
+          setAgentListening(!!session?.isUserTurn());
+          setStatus(session?.isUserTurn() ? 'Listening — Your turn' : 'Coach is speaking...', 'connected');
+          setBadge(session?.isUserTurn() ? 'Listening' : 'Speaking', session?.isUserTurn() ? 'listening' : 'speaking');
         },
         onInterrupted: () => {
           console.log('[LSB] Interrupted — flushing playback');
           audio?.flushPlayback();
+          setAgentListening(true);
         },
         onError: (msg: string) => {
           console.error('[LSB] ERROR:', msg);
           setStatus(`Error: ${msg}`, 'error');
+          setBadge('Error', 'error');
         },
         onCursorChange: (_index: number, line: ScriptLine) => {
           updateLineIndicator(line);
@@ -233,9 +255,109 @@ async function startSession(): Promise<void> {
   }
 }
 
+async function startDebugSession(): Promise<void> {
+  if (!geminiKey) return;
+  isDebugSession = true;
+  setAgentListening(false);
+
+  roleSelectEl.hidden = true;
+  sessionEl.hidden = false;
+  setStatus('Requesting microphone...', 'connecting');
+  showDebugIndicator('Connecting to debug voice session...');
+
+  try {
+    console.log('[LSB] Starting debug mic...');
+    audio = new AudioManager();
+    await audio.startMic();
+    console.log('[LSB] Debug mic started OK');
+    setStatus('Connecting to Gemini...', 'connecting');
+
+    gemini = new DebugGeminiSession(geminiKey, instructionsInput.value.trim(), {
+      onConnected: () => {
+        console.log('[LSB] Debug Gemini connected!');
+        setStatus('Connected — Debug agent ready', 'connected');
+        setBadge('Listening', 'listening');
+        micMeter.hidden = false;
+        startMicMeter();
+        showDebugIndicator('Live voice only. No script context is being sent.');
+      },
+      onAudio: (b64: string, mimeType: string) => {
+        const rateMatch = mimeType.match(/rate=(\d+)/);
+        const rate = rateMatch ? parseInt(rateMatch[1]) : 24000;
+        if (rate !== outputSampleRate) {
+          outputSampleRate = rate;
+          audio?.initPlayback(rate);
+        }
+        audio?.playChunk(b64);
+        setStatus('Debug agent is speaking...', 'connected');
+        setBadge('Speaking', 'speaking');
+      },
+      onText: (text: string) => {
+        console.log('[DebugGemini]', text);
+      },
+      onTurnComplete: () => {
+        setStatus('Listening — Debug agent ready', 'connected');
+        setBadge('Listening', 'listening');
+      },
+      onInterrupted: () => {
+        console.log('[LSB] Debug interrupted — flushing playback');
+        audio?.flushPlayback();
+        setBadge('Listening', 'listening');
+      },
+      onError: (msg: string) => {
+        console.error('[LSB] DEBUG ERROR:', msg);
+        setStatus(`Error: ${msg}`, 'error');
+        setBadge('Error', 'error');
+      },
+    });
+
+    console.log('[LSB] Connecting to Gemini debug live API...');
+    await gemini.connect();
+    setStatus('Connected — waiting for setup...', 'connecting');
+    audio.initPlayback(outputSampleRate);
+    console.log('[LSB] Debug playback initialized at', outputSampleRate, 'Hz');
+
+    let audioChunkCount = 0;
+    audio.onAudioChunk = (b64: string) => {
+      if (!isMuted) {
+        audioChunkCount++;
+        if (audioChunkCount <= 3 || audioChunkCount % 100 === 0) {
+          console.log('[LSB] Sending debug mic audio chunk #' + audioChunkCount, `(${b64.length} bytes b64)`);
+        }
+        gemini?.sendAudio(b64);
+      }
+    };
+
+    viz = new Visualizer(canvas, () => ({
+      input: isMuted ? 0 : (audio?.getInputLevel() ?? 0),
+      output: audio?.getOutputLevel() ?? 0,
+    }));
+    viz.start();
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    statusEl.textContent = `Error: ${msg}`;
+    console.error(err);
+  }
+}
+
 function setStatus(text: string, state: 'connecting' | 'connected' | 'error'): void {
   statusEl.textContent = text;
   statusEl.className = state;
+}
+
+type BadgeState = 'connecting' | 'listening' | 'speaking' | 'error';
+function setBadge(label: string, state: BadgeState): void {
+  badgeLabel.textContent = label;
+  sessionBadge.className = 'session-status-badge ' + state;
+}
+
+function setAgentListening(isListening: boolean): void {
+  sessionBadge.dataset.agentListening = String(isListening);
+}
+
+
+function getScriptSession(): GeminiSession | null {
+  return gemini instanceof GeminiSession ? gemini : null;
 }
 
 function startMicMeter(): void {
@@ -261,8 +383,9 @@ function stopMicMeter(): void {
 
 function updateLineIndicator(line: ScriptLine): void {
   const isUser = line.speaker === selectedRole;
-  const cursor = gemini?.getCursor() ?? 0;
-  const total = gemini?.getTotalLines() ?? parsedScript?.lines.length ?? 0;
+  const session = getScriptSession();
+  const cursor = session?.getCursor() ?? 0;
+  const total = session?.getTotalLines() ?? parsedScript?.lines.length ?? 0;
 
   lineIndicator.innerHTML = `
     <div class="line-speaker">${isUser ? 'You' : line.speaker} ${isUser ? '(your line)' : ''}</div>
@@ -271,26 +394,35 @@ function updateLineIndicator(line: ScriptLine): void {
   `;
 }
 
+function showDebugIndicator(message: string): void {
+  lineIndicator.innerHTML = `
+    <div class="line-speaker">Debug Voice Session</div>
+    <div class="line-text">${message}</div>
+  `;
+}
+
 // --- Chat input ---
 
 function sendMessage(): void {
   const text = chatInput.value.trim();
   if (!text || !gemini) return;
+  const session = getScriptSession();
 
   // "next" / "skip" advances cursor manually
-  if (text.toLowerCase() === 'next' || text.toLowerCase() === 'skip') {
-    gemini.advanceCursor();
+  if (!isDebugSession && (text.toLowerCase() === 'next' || text.toLowerCase() === 'skip')) {
+    session?.advanceCursor();
     chatInput.value = '';
     return;
   }
 
   // "start over" resets
-  if (text.toLowerCase().includes('start over')) {
-    gemini.resetCursor();
+  if (!isDebugSession && text.toLowerCase().includes('start over')) {
+    session?.resetCursor();
     chatInput.value = '';
     return;
   }
 
+  setAgentListening(false);
   gemini.sendText(text);
   chatInput.value = '';
 }
@@ -328,6 +460,7 @@ function endSession(): void {
   selectedRole = '';
   isMuted = false;
   isParsing = false;
+  isDebugSession = false;
 
   muteBtn.classList.remove('muted');
   micOn.hidden = false;
