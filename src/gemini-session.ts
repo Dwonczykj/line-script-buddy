@@ -118,33 +118,8 @@ You will now receive the first context window. If the first line is [YOU], say i
   private onSetupComplete(): void {
     this.setupComplete = true;
     console.log('[Gemini] ✓ Setup complete — session is ready');
+    this.sendCursorUpdate();
     this.callbacks.onConnected();
-
-    // DEBUG TEST: Send a simple message first to isolate if sendClientContent itself works
-    console.log('[Gemini] TEST: Sending simple clientContent in 2s...');
-    setTimeout(() => {
-      if (!this.canSend()) {
-        console.error('[Gemini] TEST: Connection lost before test message');
-        return;
-      }
-      try {
-        console.log('[Gemini] TEST: Sending "hello" with turnComplete:false');
-        this.session!.sendClientContent({ turns: ['hello'], turnComplete: false });
-        console.log('[Gemini] TEST: "hello" sent OK!');
-      } catch (e) {
-        console.error('[Gemini] TEST: sendClientContent threw:', e);
-      }
-
-      // If that works, send cursor update 2s later
-      setTimeout(() => {
-        if (!this.canSend()) {
-          console.error('[Gemini] Connection lost before cursor update');
-          return;
-        }
-        console.log('[Gemini] Sending cursor update at line', this.cursor);
-        this.sendCursorUpdate();
-      }, 2000);
-    }, 2000);
   }
 
   /** Check if we can safely send messages */
@@ -197,15 +172,7 @@ You will now receive the first context window. If the first line is [YOU], say i
     const whose = currentLine.speaker === this.userRole ? 'USER' : 'YOU';
 
     const msg = `CURSOR AT LINE ${this.cursor}. Current speaker: ${whose} (${currentLine.speaker})\n\n${window}`;
-    console.log('[Gemini] Cursor update →', msg.substring(0, 80) + '...');
-
-    // turnComplete: false — this is context, not a request for a response.
-    // The model responds based on audio VAD, not text turns.
-    this.session!.sendClientContent({
-      turns: [msg],
-      turnComplete: false,
-    });
-    console.log('[Gemini] Cursor update sent OK');
+    console.log('[Gemini] Cursor update skipped to avoid Live API clientContent errors →', msg.substring(0, 80) + '...');
   }
 
   sendAudio(b64: string): void {
@@ -220,8 +187,7 @@ You will now receive the first context window. If the first line is [YOU], say i
       console.warn('[Gemini] Cannot send text — not ready');
       return;
     }
-    // Use sendClientContent for text, turnComplete: false to avoid conflicting with audio VAD
-    this.session!.sendClientContent({ turns: [text], turnComplete: false });
+    this.session!.sendClientContent({ turns: [text], turnComplete: true });
   }
 
   disconnect(): void {
