@@ -1,30 +1,28 @@
 import { AudioManager } from './audio-manager';
 import { DebugGeminiSession } from './debug-gemini-session';
 import { GeminiSession } from './gemini-session';
+import {
+  SPEAKER_VOICE_OPTIONS,
+  SpeakerTts,
+  type SpeakerVoiceName,
+} from './speaker-tts';
 import { Visualizer } from './visualizer';
 import { parseScript, type ParsedScript, type ScriptLine } from './script-parser';
 
 // --- DOM refs ---
 const setupEl = document.getElementById('setup')!;
-const roleSelectEl = document.getElementById('role-select')!;
 const sessionEl = document.getElementById('session')!;
 
 // Setup
 const fileInput = document.getElementById('file-upload') as HTMLInputElement;
 const uploadLabel = document.getElementById('upload-label')!;
 const uploadText = uploadLabel.querySelector('.upload-text')!;
-const instructionsInput = document.getElementById('instructions') as HTMLTextAreaElement;
-const startBtn = document.getElementById('start-btn') as HTMLButtonElement;
 const debugStartBtn = document.getElementById('debug-start-btn') as HTMLButtonElement;
 const envWarning = document.getElementById('env-warning') as HTMLParagraphElement;
-
-// Role select
-const parseStatus = document.getElementById('parse-status')!;
-const roleList = document.getElementById('role-list')!;
-const roleConfirmBtn = document.getElementById('role-confirm-btn') as HTMLButtonElement;
+const voiceConfigSection = document.getElementById('voice-config')!;
+const voiceConfigList = document.getElementById('voice-config-list')!;
 
 // Session
-const callBtn = document.getElementById('call-btn') as HTMLButtonElement;
 const muteBtn = document.getElementById('mute-btn') as HTMLButtonElement;
 const micOn = document.getElementById('mic-on')!;
 const micOff = document.getElementById('mic-off')!;
@@ -39,6 +37,8 @@ const badgeLabel = document.getElementById('badge-label')!;
 const micMeter = document.getElementById('mic-meter')!;
 const micMeterFill = document.getElementById('mic-meter-fill')!;
 const micMeterLabel = document.getElementById('mic-meter-label')!;
+const preStartPlaceholder = 'e.g. British accent or scene 2, or send to start';
+const inSessionPlaceholder = 'Type a message to Coach...';
 
 const geminiKey = import.meta.env.VITE_GEMINI_API_KEY ?? '';
 const openaiKey = import.meta.env.VITE_OPENAI_API_KEY ?? '';
@@ -56,20 +56,143 @@ if (!geminiKey || !openaiKey) {
 let scriptText = '';
 let parsedScript: ParsedScript | null = null;
 let selectedRole = '';
+let speakerVoiceMap: Partial<Record<string, SpeakerVoiceName>> = {};
 let audio: AudioManager | null = null;
 let gemini: GeminiSession | DebugGeminiSession | null = null;
+let speakerTts: SpeakerTts | null = null;
 let viz: Visualizer | null = null;
 let outputSampleRate = 24000;
 let isMuted = false;
 let micMeterAnimId = 0;
 let isParsing = false;
 let isDebugSession = false;
+let modelOutputThisTurn = false;
+let scriptedPlaybackTimer = 0;
+let scriptedPlaybackToken = 0;
+let isScriptedPlaybackActive = false;
+let interruptedScriptLine = false;
+let hasUserSpokenThisTurn = false;
+let isSessionStarting = false;
+let liveUserTranscript = '';
+let finalUserTranscript = '';
+let transcriptMatchedLine: ScriptLine | null = null;
 
 // --- Step 1: Setup — parse starts immediately on file upload ---
 
-function updateStartBtn(): void {
-  startBtn.disabled = !(geminiKey && openaiKey && parsedScript && selectedRole);
-  debugStartBtn.disabled = !geminiKey;
+function getNonUserSpeakers(): string[] {
+  return parsedScript?.speakers.filter((speaker) => speaker !== selectedRole) ?? [];
+}
+
+function getActiveRole(): string {
+  return getScriptSession()?.getUserRole() ?? selectedRole;
+}
+
+function getDefaultVoiceName(index: number): SpeakerVoiceName {
+  return SPEAKER_VOICE_OPTIONS[index % SPEAKER_VOICE_OPTIONS.length].name;
+}
+
+function syncSpeakerVoiceMap(): void {
+  const nextMap: Partial<Record<string, SpeakerVoiceName>> = {};
+  const usedVoices = new Set<SpeakerVoiceName>();
+
+  getNonUserSpeakers().forEach((speaker, index) => {
+    const existingVoice = speakerVoiceMap[speaker];
+    if (existingVoice) {
+      nextMap[speaker] = existingVoice;
+      usedVoices.add(existingVoice);
+      return;
+    }
+
+    const fallbackVoice =
+      SPEAKER_VOICE_OPTIONS.find((voice) => !usedVoices.has(voice.name))?.name ?? getDefaultVoiceName(index);
+    nextMap[speaker] = fallbackVoice;
+    usedVoices.add(fallbackVoice);
+  });
+
+  speakerVoiceMap = nextMap;
+}
+
+function hasCompleteVoiceSelections(): boolean {
+  const nonUserSpeakers = getNonUserSpeakers();
+  return nonUserSpeakers.every((speaker) => !!speakerVoiceMap[speaker]);
+}
+
+function canStartScriptSession(): boolean {
+  return !!(geminiKey && openaiKey && parsedScript && selectedRole && hasCompleteVoiceSelections());
+}
+
+function updateControls(): void {
+  const isSessionVisible = !sessionEl.hidden;
+  sendBtn.disabled = !gemini && (isSessionStarting || !canStartScriptSession());
+  debugStartBtn.disabled = !!gemini || isSessionStarting || !geminiKey;
+  stopBtn.disabled = !isSessionVisible;
+  muteBtn.disabled = !isSessionVisible;
+}
+
+function updateChatPlaceholder(): void {
+  chatInput.placeholder = gemini || isSessionStarting ? inSessionPlaceholder : preStartPlaceholder;
+}
+
+function renderVoiceConfig(): void {
+  voiceConfigList.innerHTML = '';
+
+  if (!parsedScript || !selectedRole) {
+    voiceConfigSection.hidden = true;
+    updateControls();
+    return;
+  }
+
+  const nonUserSpeakers = getNonUserSpeakers();
+  if (!nonUserSpeakers.length) {
+    voiceConfigSection.hidden = true;
+    updateControls();
+    return;
+  }
+
+  syncSpeakerVoiceMap();
+  voiceConfigSection.hidden = false;
+
+  nonUserSpeakers.forEach((speaker) => {
+    const row = document.createElement('div');
+    row.className = 'voice-config-row';
+
+    const speakerMeta = document.createElement('div');
+    speakerMeta.className = 'voice-config-speaker';
+
+    const name = document.createElement('div');
+    name.className = 'voice-config-name';
+    name.textContent = speaker;
+
+    const note = document.createElement('div');
+    note.className = 'voice-config-note';
+    note.textContent = 'Played by the AI scene partner';
+
+    const select = document.createElement('select');
+    select.className = 'voice-select';
+    select.ariaLabel = `${speaker} voice`;
+
+    SPEAKER_VOICE_OPTIONS.forEach((voice) => {
+      const option = document.createElement('option');
+      option.value = voice.name;
+      option.textContent = voice.label;
+      option.selected = speakerVoiceMap[speaker] === voice.name;
+      select.appendChild(option);
+    });
+
+    select.addEventListener('change', () => {
+      speakerVoiceMap = {
+        ...speakerVoiceMap,
+        [speaker]: select.value as SpeakerVoiceName,
+      };
+      updateControls();
+    });
+
+    speakerMeta.append(name, note);
+    row.append(speakerMeta, select);
+    voiceConfigList.appendChild(row);
+  });
+
+  updateControls();
 }
 
 fileInput.addEventListener('change', () => {
@@ -99,13 +222,16 @@ async function beginParsing(): Promise<void> {
   isParsing = true;
   parsedScript = null;
   selectedRole = '';
+  speakerVoiceMap = {};
+  voiceConfigList.innerHTML = '';
 
   // Show progress in the setup card
   parseProgress.hidden = false;
   parseProgress.textContent = 'Parsing script...';
   parseProgress.className = 'parse-progress parsing';
   roleSection.hidden = true;
-  updateStartBtn();
+  voiceConfigSection.hidden = true;
+  updateControls();
 
   try {
     console.log('[LSB] Parsing script...');
@@ -126,11 +252,12 @@ async function beginParsing(): Promise<void> {
         inlineRoleList.querySelectorAll('.role-btn').forEach((b) => b.classList.remove('selected'));
         btn.classList.add('selected');
         selectedRole = speaker;
-        updateStartBtn();
+        renderVoiceConfig();
       });
       inlineRoleList.appendChild(btn);
     }
     roleSection.hidden = false;
+    renderVoiceConfig();
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     parseProgress.textContent = `Error: ${msg}`;
@@ -141,20 +268,33 @@ async function beginParsing(): Promise<void> {
   }
 }
 
-startBtn.addEventListener('click', startSession);
 debugStartBtn.addEventListener('click', startDebugSession);
 
 // --- Step 3: Voice session ---
 
 async function startSession(): Promise<void> {
-  if (!parsedScript || !selectedRole) return;
+  if (!canStartScriptSession() || gemini || isSessionStarting) return;
+  const activeParsedScript = parsedScript;
+  if (!activeParsedScript) return;
+  const sessionInstructions = chatInput.value.trim();
+  isSessionStarting = true;
   isDebugSession = false;
+  speakerTts = new SpeakerTts(geminiKey);
+  modelOutputThisTurn = false;
+  hasUserSpokenThisTurn = false;
+  clearUserSpeechTracking();
+  clearScriptedPlaybackTimer();
+  scriptedPlaybackToken = 0;
+  isScriptedPlaybackActive = false;
+  interruptedScriptLine = false;
 
-  roleSelectEl.hidden = true;
   sessionEl.hidden = false;
+  setupEl.classList.add('session-active');
+  updateControls();
+  updateChatPlaceholder();
   setStatus('Requesting microphone...', 'connecting');
   setBadge('Requesting mic...', 'connecting');
-  updateLineIndicator(parsedScript.lines[0]);
+  updateLineIndicator(activeParsedScript.lines[0]);
 
   try {
     console.log('[LSB] Starting mic...');
@@ -166,24 +306,35 @@ async function startSession(): Promise<void> {
 
     gemini = new GeminiSession(
       geminiKey,
-      parsedScript.lines,
+      activeParsedScript.lines,
       selectedRole,
-      instructionsInput.value.trim(),
+      sessionInstructions,
       {
         onConnected: () => {
+          isSessionStarting = false;
+          updateControls();
+          updateChatPlaceholder();
           console.log('[LSB] Gemini connected!');
           const session = getScriptSession();
           if (!session) return;
           const line = session.getCurrentLine();
           console.log('[LSB] First line:', line.speaker, '-', line.text.slice(0, 50));
           console.log('[LSB] Is user turn:', session.isUserTurn());
-          setStatus(session.isUserTurn() ? 'Connected — Your turn' : 'Connected — Coach is speaking', 'connected');
+          setStatus(session.isUserTurn() ? 'Connected — Your turn' : `${line.speaker} is speaking...`, 'connected');
           setBadge(session.isUserTurn() ? 'Listening' : 'Speaking', session.isUserTurn() ? 'listening' : 'speaking');
           micMeter.hidden = false;
           startMicMeter();
           updateLineIndicator(line);
+          if (!session.isUserTurn()) {
+            void playCurrentAgentLine();
+          }
         },
         onAudio: (b64: string, mimeType: string) => {
+          modelOutputThisTurn = true;
+          if (isScriptedPlaybackActive) {
+            console.log('[LSB] Ignoring live audio while scripted TTS is active');
+            return;
+          }
           const rateMatch = mimeType.match(/rate=(\d+)/);
           const rate = rateMatch ? parseInt(rateMatch[1]) : 24000;
           if (rate !== outputSampleRate) {
@@ -196,23 +347,70 @@ async function startSession(): Promise<void> {
           setBadge('Speaking', 'speaking');
         },
         onText: (text: string) => {
+          modelOutputThisTurn = true;
           console.log('[Gemini]', text);
+        },
+        onInputTranscription: (text: string, finished: boolean) => {
+          const session = getScriptSession();
+          if (!session || !session.isUserTurn()) return;
+
+          const transcript = text.trim();
+          if (!transcript) return;
+
+          hasUserSpokenThisTurn = true;
+          liveUserTranscript = transcript;
+          if (finished) {
+            finalUserTranscript = transcript;
+          }
+
+          transcriptMatchedLine = session.findBestUserLineMatch(
+            transcript,
+            finished ? 0.52 : 0.35,
+          )?.line ?? null;
+
+          updateLineIndicator(session.getCurrentLine());
         },
         onTurnComplete: () => {
           const session = getScriptSession();
           console.log('[LSB] Turn complete. User turn:', session?.isUserTurn(), '| Cursor:', session?.getCursor());
-          // Agent finished speaking — advance cursor
-          if (session && !session.isUserTurn()) {
-            session.advanceCursor();
+          if (!session) return;
+
+          const completedTranscript = finalUserTranscript;
+          const shouldAdvanceUserTurn =
+            session.isUserTurn() &&
+            (hasUserSpokenThisTurn || !!completedTranscript) &&
+            !modelOutputThisTurn;
+          modelOutputThisTurn = false;
+          hasUserSpokenThisTurn = false;
+
+          if (shouldAdvanceUserTurn) {
+            clearUserSpeechTracking();
+            const advancedFromTranscript = completedTranscript
+              ? session.syncCursorWithTranscript(completedTranscript)
+              : false;
+            if (!advancedFromTranscript) {
+              session.advanceCursor();
+            }
+            void playCurrentAgentLine();
+            return;
           }
-          setAgentListening(!!session?.isUserTurn());
-          setStatus(session?.isUserTurn() ? 'Listening — Your turn' : 'Coach is speaking...', 'connected');
-          setBadge(session?.isUserTurn() ? 'Listening' : 'Speaking', session?.isUserTurn() ? 'listening' : 'speaking');
+
+          if (!session.isUserTurn()) {
+            clearUserSpeechTracking();
+          }
+
+          setAgentListening(session.isUserTurn());
+          setStatus(session.isUserTurn() ? 'Listening — Your turn' : 'Scene partner is speaking...', 'connected');
+          setBadge(session.isUserTurn() ? 'Listening' : 'Speaking', session.isUserTurn() ? 'listening' : 'speaking');
+          updateLineIndicator(session.getCurrentLine());
         },
         onInterrupted: () => {
           console.log('[LSB] Interrupted — flushing playback');
+          stopScriptedPlayback(true);
           audio?.flushPlayback();
           setAgentListening(true);
+          setStatus('Listening — Interrupted', 'connected');
+          setBadge('Listening', 'listening');
         },
         onError: (msg: string) => {
           console.error('[LSB] ERROR:', msg);
@@ -220,6 +418,7 @@ async function startSession(): Promise<void> {
           setBadge('Error', 'error');
         },
         onCursorChange: (_index: number, line: ScriptLine) => {
+          clearUserSpeechTracking();
           updateLineIndicator(line);
         },
       },
@@ -239,6 +438,16 @@ async function startSession(): Promise<void> {
         if (audioChunkCount <= 3 || audioChunkCount % 100 === 0) {
           console.log('[LSB] Sending mic audio chunk #' + audioChunkCount, `(${b64.length} bytes b64)`);
         }
+        if (isScriptedPlaybackActive && (audio?.getInputLevel() ?? 0) > 0.035) {
+          console.log('[LSB] User interrupted scripted playback');
+          stopScriptedPlayback(true);
+          setAgentListening(true);
+          setStatus('Listening — Interrupted', 'connected');
+          setBadge('Listening', 'listening');
+        }
+        if (getScriptSession()?.isUserTurn() && (audio?.getInputLevel() ?? 0) > 0.02) {
+          hasUserSpokenThisTurn = true;
+        }
         gemini?.sendAudio(b64);
       }
     };
@@ -249,19 +458,25 @@ async function startSession(): Promise<void> {
     }));
     viz.start();
   } catch (err: unknown) {
+    isSessionStarting = false;
     const msg = err instanceof Error ? err.message : String(err);
     statusEl.textContent = `Error: ${msg}`;
     console.error(err);
+    endSession();
   }
 }
 
 async function startDebugSession(): Promise<void> {
-  if (!geminiKey) return;
+  if (!geminiKey || gemini || isSessionStarting) return;
+  const sessionInstructions = chatInput.value.trim();
+  isSessionStarting = true;
   isDebugSession = true;
   setAgentListening(false);
 
-  roleSelectEl.hidden = true;
   sessionEl.hidden = false;
+  setupEl.classList.add('session-active');
+  updateControls();
+  updateChatPlaceholder();
   setStatus('Requesting microphone...', 'connecting');
   showDebugIndicator('Connecting to debug voice session...');
 
@@ -272,8 +487,11 @@ async function startDebugSession(): Promise<void> {
     console.log('[LSB] Debug mic started OK');
     setStatus('Connecting to Gemini...', 'connecting');
 
-    gemini = new DebugGeminiSession(geminiKey, instructionsInput.value.trim(), {
+    gemini = new DebugGeminiSession(geminiKey, sessionInstructions, {
       onConnected: () => {
+        isSessionStarting = false;
+        updateControls();
+        updateChatPlaceholder();
         console.log('[LSB] Debug Gemini connected!');
         setStatus('Connected — Debug agent ready', 'connected');
         setBadge('Listening', 'listening');
@@ -334,9 +552,11 @@ async function startDebugSession(): Promise<void> {
     }));
     viz.start();
   } catch (err: unknown) {
+    isSessionStarting = false;
     const msg = err instanceof Error ? err.message : String(err);
     statusEl.textContent = `Error: ${msg}`;
     console.error(err);
+    endSession();
   }
 }
 
@@ -355,9 +575,112 @@ function setAgentListening(isListening: boolean): void {
   sessionBadge.dataset.agentListening = String(isListening);
 }
 
+function clearUserSpeechTracking(): void {
+  liveUserTranscript = '';
+  finalUserTranscript = '';
+  transcriptMatchedLine = null;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 
 function getScriptSession(): GeminiSession | null {
   return gemini instanceof GeminiSession ? gemini : null;
+}
+
+function clearScriptedPlaybackTimer(): void {
+  window.clearTimeout(scriptedPlaybackTimer);
+  scriptedPlaybackTimer = 0;
+}
+
+function stopScriptedPlayback(interrupted = false): void {
+  clearScriptedPlaybackTimer();
+
+  if (isScriptedPlaybackActive) {
+    scriptedPlaybackToken++;
+    audio?.flushPlayback();
+  }
+
+  interruptedScriptLine = interrupted;
+  isScriptedPlaybackActive = false;
+  hasUserSpokenThisTurn = false;
+}
+
+async function playCurrentAgentLine(): Promise<void> {
+  const session = getScriptSession();
+  const currentAudio = audio;
+  if (!session || !speakerTts || !currentAudio) return;
+
+  const line = session.getCurrentLine();
+  if (line.speaker === session.getUserRole()) {
+    interruptedScriptLine = false;
+    hasUserSpokenThisTurn = false;
+    clearUserSpeechTracking();
+    setAgentListening(true);
+    setStatus('Listening — Your turn', 'connected');
+    setBadge('Listening', 'listening');
+    updateLineIndicator(line);
+    return;
+  }
+
+  const voiceName = speakerVoiceMap[line.speaker];
+  if (!voiceName) {
+    setStatus(`Error: Missing voice for ${line.speaker}`, 'error');
+    setBadge('Error', 'error');
+    return;
+  }
+
+  stopScriptedPlayback();
+  interruptedScriptLine = false;
+  isScriptedPlaybackActive = true;
+  const token = ++scriptedPlaybackToken;
+  clearUserSpeechTracking();
+
+  setAgentListening(false);
+  setStatus(`${line.speaker} is speaking...`, 'connected');
+  setBadge('Speaking', 'speaking');
+  updateLineIndicator(line);
+
+  try {
+    const { audioB64, mimeType } = await speakerTts.synthesiseLine({
+      speaker: line.speaker,
+      text: line.text,
+      voiceName,
+    });
+
+    if (token !== scriptedPlaybackToken) return;
+
+    const rateMatch = mimeType.match(/rate=(\d+)/);
+    const rate = rateMatch ? parseInt(rateMatch[1]) : 24000;
+    if (rate !== outputSampleRate) {
+      outputSampleRate = rate;
+      currentAudio.initPlayback(rate);
+    }
+
+    const durationMs = currentAudio.playChunk(audioB64) * 1000;
+    scriptedPlaybackTimer = window.setTimeout(() => {
+      if (token !== scriptedPlaybackToken || interruptedScriptLine) return;
+
+      isScriptedPlaybackActive = false;
+      session.advanceCursor();
+      void playCurrentAgentLine();
+    }, Math.max(120, durationMs + 120));
+  } catch (err: unknown) {
+    if (token !== scriptedPlaybackToken) return;
+
+    isScriptedPlaybackActive = false;
+    const msg = err instanceof Error ? err.message : String(err);
+    setStatus(`Error: ${msg}`, 'error');
+    setBadge('Error', 'error');
+    console.error('[LSB] TTS error:', err);
+  }
 }
 
 function startMicMeter(): void {
@@ -382,22 +705,50 @@ function stopMicMeter(): void {
 }
 
 function updateLineIndicator(line: ScriptLine): void {
-  const isUser = line.speaker === selectedRole;
   const session = getScriptSession();
-  const cursor = session?.getCursor() ?? 0;
+  const displayLine = transcriptMatchedLine ?? line;
+  const isUser = displayLine.speaker === getActiveRole();
   const total = session?.getTotalLines() ?? parsedScript?.lines.length ?? 0;
+  const nextLine = parsedScript?.lines[displayLine.index + 1] ?? null;
+  const speakerLabel = isUser ? 'You' : displayLine.speaker;
+  const transcriptLabel = finalUserTranscript ? 'Heard' : 'Hearing';
 
   lineIndicator.innerHTML = `
-    <div class="line-speaker">${isUser ? 'You' : line.speaker} ${isUser ? '(your line)' : ''}</div>
-    <div class="line-text">"${line.text}"</div>
-    <div class="line-counter">Line ${cursor + 1} of ${total}</div>
+    <div class="line-card ${isUser ? 'is-user' : 'is-partner'}">
+      <div class="line-card-top">
+        <div>
+          <div class="line-kicker">${isUser ? 'Current line' : 'Current cue'}</div>
+          <div class="line-speaker">${escapeHtml(speakerLabel)}</div>
+        </div>
+        <div class="line-counter">Line ${displayLine.index + 1} of ${total}</div>
+      </div>
+      <div class="line-text">${escapeHtml(displayLine.text)}</div>
+      ${
+        isUser && liveUserTranscript
+          ? `<div class="line-transcript">
+              <span class="line-transcript-label">${transcriptLabel}</span>
+              <span class="line-transcript-text">${escapeHtml(liveUserTranscript)}</span>
+            </div>`
+          : ''
+      }
+      ${
+        nextLine
+          ? `<div class="line-next">
+              <div class="line-next-label">Next up</div>
+              <div class="line-next-text">${escapeHtml(nextLine.speaker === getActiveRole() ? 'You' : nextLine.speaker)}: ${escapeHtml(nextLine.text)}</div>
+            </div>`
+          : ''
+      }
+    </div>
   `;
 }
 
 function showDebugIndicator(message: string): void {
   lineIndicator.innerHTML = `
-    <div class="line-speaker">Debug Voice Session</div>
-    <div class="line-text">${message}</div>
+    <div class="line-card">
+      <div class="line-kicker">Debug voice session</div>
+      <div class="line-text">${escapeHtml(message)}</div>
+    </div>
   `;
 }
 
@@ -405,19 +756,31 @@ function showDebugIndicator(message: string): void {
 
 function sendMessage(): void {
   const text = chatInput.value.trim();
-  if (!text || !gemini) return;
+
+  if (!gemini) {
+    void startSession();
+    return;
+  }
+
+  if (!text) return;
   const session = getScriptSession();
 
   // "next" / "skip" advances cursor manually
   if (!isDebugSession && (text.toLowerCase() === 'next' || text.toLowerCase() === 'skip')) {
+    stopScriptedPlayback();
+    clearUserSpeechTracking();
     session?.advanceCursor();
+    void playCurrentAgentLine();
     chatInput.value = '';
     return;
   }
 
   // "start over" resets
   if (!isDebugSession && text.toLowerCase().includes('start over')) {
+    stopScriptedPlayback();
+    clearUserSpeechTracking();
     session?.resetCursor();
+    void playCurrentAgentLine();
     chatInput.value = '';
     return;
   }
@@ -437,7 +800,6 @@ chatInput.addEventListener('keydown', (e) => {
 
 // --- Controls ---
 
-callBtn.addEventListener('click', endSession);
 stopBtn.addEventListener('click', endSession);
 
 muteBtn.addEventListener('click', () => {
@@ -449,36 +811,36 @@ muteBtn.addEventListener('click', () => {
 });
 
 function endSession(): void {
+  isSessionStarting = false;
   stopMicMeter();
+  stopScriptedPlayback();
   viz?.stop();
   gemini?.disconnect();
   audio?.stop();
   viz = null;
   gemini = null;
   audio = null;
-  parsedScript = null;
-  selectedRole = '';
+  speakerTts = null;
   isMuted = false;
-  isParsing = false;
   isDebugSession = false;
+  modelOutputThisTurn = false;
+  hasUserSpokenThisTurn = false;
+  clearUserSpeechTracking();
 
   muteBtn.classList.remove('muted');
   micOn.hidden = false;
   micOff.hidden = true;
   muteBtn.querySelector('.tool-label')!.textContent = 'Mute';
   micMeter.hidden = true;
-
-  // Reset setup card
-  parseProgress.hidden = true;
-  roleSection.hidden = true;
-  inlineRoleList.innerHTML = '';
-  uploadLabel.classList.remove('has-file');
-  uploadText.textContent = 'Upload .txt script';
-  fileInput.value = '';
-  scriptText = '';
-
   sessionEl.hidden = true;
-  roleSelectEl.hidden = true;
-  setupEl.hidden = false;
-  updateStartBtn();
+  setupEl.classList.remove('session-active');
+  lineIndicator.innerHTML = '';
+  setStatus('Connecting...', 'connecting');
+  setBadge('Connecting', 'connecting');
+  chatInput.value = '';
+  updateControls();
+  updateChatPlaceholder();
 }
+
+updateControls();
+updateChatPlaceholder();

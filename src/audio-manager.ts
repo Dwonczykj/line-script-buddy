@@ -23,6 +23,7 @@ export class AudioManager {
   private analyserIn: AnalyserNode | null = null;
   private analyserOut: AnalyserNode | null = null;
   private nextPlayTime = 0;
+  private activeSources = new Set<AudioBufferSourceNode>();
 
   onAudioChunk: ((b64: string) => void) | null = null;
 
@@ -63,8 +64,8 @@ export class AudioManager {
     this.nextPlayTime = 0;
   }
 
-  playChunk(b64: string): void {
-    if (!this.outputCtx || !this.analyserOut) return;
+  playChunk(b64: string): number {
+    if (!this.outputCtx || !this.analyserOut) return 0;
 
     const raw = atob(b64);
     const bytes = new Uint8Array(raw.length);
@@ -80,14 +81,21 @@ export class AudioManager {
     const src = this.outputCtx.createBufferSource();
     src.buffer = buffer;
     src.connect(this.analyserOut);
+    this.activeSources.add(src);
+    src.onended = () => {
+      this.activeSources.delete(src);
+    };
 
     const now = this.outputCtx.currentTime;
     if (this.nextPlayTime < now) this.nextPlayTime = now + 0.01;
     src.start(this.nextPlayTime);
     this.nextPlayTime += buffer.duration;
+    return buffer.duration;
   }
 
   flushPlayback(): void {
+    this.activeSources.forEach((source) => source.stop());
+    this.activeSources.clear();
     // Reset playback schedule so next chunk plays immediately
     this.nextPlayTime = 0;
   }
@@ -113,6 +121,7 @@ export class AudioManager {
   }
 
   stop(): void {
+    this.flushPlayback();
     this.workletNode?.disconnect();
     this.stream?.getTracks().forEach((t) => t.stop());
     this.inputCtx?.close();
