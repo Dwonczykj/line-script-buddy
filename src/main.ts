@@ -1,11 +1,7 @@
 import { AudioManager } from './audio-manager';
 import { DebugGeminiSession } from './debug-gemini-session';
 import { GeminiSession } from './gemini-session';
-import {
-  SPEAKER_VOICE_OPTIONS,
-  SpeakerTts,
-  type SpeakerVoiceName,
-} from './speaker-tts';
+import { SpeakerTts } from './speaker-tts';
 import { Visualizer } from './visualizer';
 import { parseScript, type ParsedScript, type ScriptLine } from './script-parser';
 
@@ -19,8 +15,6 @@ const uploadLabel = document.getElementById('upload-label')!;
 const uploadText = uploadLabel.querySelector('.upload-text')!;
 const debugStartBtn = document.getElementById('debug-start-btn') as HTMLButtonElement;
 const envWarning = document.getElementById('env-warning') as HTMLParagraphElement;
-const voiceConfigSection = document.getElementById('voice-config')!;
-const voiceConfigList = document.getElementById('voice-config-list')!;
 
 // Session
 const muteBtn = document.getElementById('mute-btn') as HTMLButtonElement;
@@ -56,7 +50,6 @@ if (!geminiKey || !openaiKey) {
 let scriptText = '';
 let parsedScript: ParsedScript | null = null;
 let selectedRole = '';
-let speakerVoiceMap: Partial<Record<string, SpeakerVoiceName>> = {};
 let audio: AudioManager | null = null;
 let gemini: GeminiSession | DebugGeminiSession | null = null;
 let speakerTts: SpeakerTts | null = null;
@@ -71,6 +64,7 @@ let scriptedPlaybackTimer = 0;
 let scriptedPlaybackToken = 0;
 let isScriptedPlaybackActive = false;
 let interruptedScriptLine = false;
+let hasPlayedSessionIntro = false;
 let hasUserSpokenThisTurn = false;
 let isSessionStarting = false;
 let liveUserTranscript = '';
@@ -79,46 +73,19 @@ let transcriptMatchedLine: ScriptLine | null = null;
 
 // --- Step 1: Setup — parse starts immediately on file upload ---
 
-function getNonUserSpeakers(): string[] {
-  return parsedScript?.speakers.filter((speaker) => speaker !== selectedRole) ?? [];
-}
-
 function getActiveRole(): string {
   return getScriptSession()?.getUserRole() ?? selectedRole;
 }
 
-function getDefaultVoiceName(index: number): SpeakerVoiceName {
-  return SPEAKER_VOICE_OPTIONS[index % SPEAKER_VOICE_OPTIONS.length].name;
-}
-
-function syncSpeakerVoiceMap(): void {
-  const nextMap: Partial<Record<string, SpeakerVoiceName>> = {};
-  const usedVoices = new Set<SpeakerVoiceName>();
-
-  getNonUserSpeakers().forEach((speaker, index) => {
-    const existingVoice = speakerVoiceMap[speaker];
-    if (existingVoice) {
-      nextMap[speaker] = existingVoice;
-      usedVoices.add(existingVoice);
-      return;
-    }
-
-    const fallbackVoice =
-      SPEAKER_VOICE_OPTIONS.find((voice) => !usedVoices.has(voice.name))?.name ?? getDefaultVoiceName(index);
-    nextMap[speaker] = fallbackVoice;
-    usedVoices.add(fallbackVoice);
-  });
-
-  speakerVoiceMap = nextMap;
-}
-
-function hasCompleteVoiceSelections(): boolean {
-  const nonUserSpeakers = getNonUserSpeakers();
-  return nonUserSpeakers.every((speaker) => !!speakerVoiceMap[speaker]);
+function getSpeakerPersona(speaker: string): string {
+  return (
+    parsedScript?.speakerPersonas[speaker] ??
+    'Clear natural accent, conversational delivery, and distinct character energy.'
+  );
 }
 
 function canStartScriptSession(): boolean {
-  return !!(geminiKey && openaiKey && parsedScript && selectedRole && hasCompleteVoiceSelections());
+  return !!(geminiKey && openaiKey && parsedScript && selectedRole);
 }
 
 function updateControls(): void {
@@ -131,68 +98,6 @@ function updateControls(): void {
 
 function updateChatPlaceholder(): void {
   chatInput.placeholder = gemini || isSessionStarting ? inSessionPlaceholder : preStartPlaceholder;
-}
-
-function renderVoiceConfig(): void {
-  voiceConfigList.innerHTML = '';
-
-  if (!parsedScript || !selectedRole) {
-    voiceConfigSection.hidden = true;
-    updateControls();
-    return;
-  }
-
-  const nonUserSpeakers = getNonUserSpeakers();
-  if (!nonUserSpeakers.length) {
-    voiceConfigSection.hidden = true;
-    updateControls();
-    return;
-  }
-
-  syncSpeakerVoiceMap();
-  voiceConfigSection.hidden = false;
-
-  nonUserSpeakers.forEach((speaker) => {
-    const row = document.createElement('div');
-    row.className = 'voice-config-row';
-
-    const speakerMeta = document.createElement('div');
-    speakerMeta.className = 'voice-config-speaker';
-
-    const name = document.createElement('div');
-    name.className = 'voice-config-name';
-    name.textContent = speaker;
-
-    const note = document.createElement('div');
-    note.className = 'voice-config-note';
-    note.textContent = 'Played by the AI scene partner';
-
-    const select = document.createElement('select');
-    select.className = 'voice-select';
-    select.ariaLabel = `${speaker} voice`;
-
-    SPEAKER_VOICE_OPTIONS.forEach((voice) => {
-      const option = document.createElement('option');
-      option.value = voice.name;
-      option.textContent = voice.label;
-      option.selected = speakerVoiceMap[speaker] === voice.name;
-      select.appendChild(option);
-    });
-
-    select.addEventListener('change', () => {
-      speakerVoiceMap = {
-        ...speakerVoiceMap,
-        [speaker]: select.value as SpeakerVoiceName,
-      };
-      updateControls();
-    });
-
-    speakerMeta.append(name, note);
-    row.append(speakerMeta, select);
-    voiceConfigList.appendChild(row);
-  });
-
-  updateControls();
 }
 
 fileInput.addEventListener('change', () => {
@@ -212,7 +117,6 @@ fileInput.addEventListener('change', () => {
   reader.readAsText(file);
 });
 
-const uploadHint = uploadLabel.querySelector('.upload-hint')!;
 const parseProgress = document.getElementById('parse-progress')!;
 const roleSection = document.getElementById('inline-roles')!;
 const inlineRoleList = document.getElementById('inline-role-list')!;
@@ -222,15 +126,12 @@ async function beginParsing(): Promise<void> {
   isParsing = true;
   parsedScript = null;
   selectedRole = '';
-  speakerVoiceMap = {};
-  voiceConfigList.innerHTML = '';
 
   // Show progress in the setup card
   parseProgress.hidden = false;
   parseProgress.textContent = 'Parsing script...';
   parseProgress.className = 'parse-progress parsing';
   roleSection.hidden = true;
-  voiceConfigSection.hidden = true;
   updateControls();
 
   try {
@@ -252,12 +153,12 @@ async function beginParsing(): Promise<void> {
         inlineRoleList.querySelectorAll('.role-btn').forEach((b) => b.classList.remove('selected'));
         btn.classList.add('selected');
         selectedRole = speaker;
-        renderVoiceConfig();
+        updateControls();
       });
       inlineRoleList.appendChild(btn);
     }
     roleSection.hidden = false;
-    renderVoiceConfig();
+    updateControls();
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     parseProgress.textContent = `Error: ${msg}`;
@@ -287,6 +188,7 @@ async function startSession(): Promise<void> {
   scriptedPlaybackToken = 0;
   isScriptedPlaybackActive = false;
   interruptedScriptLine = false;
+  hasPlayedSessionIntro = false;
 
   sessionEl.hidden = false;
   setupEl.classList.add('session-active');
@@ -307,6 +209,7 @@ async function startSession(): Promise<void> {
     gemini = new GeminiSession(
       geminiKey,
       activeParsedScript.lines,
+      activeParsedScript.speakerPersonas,
       selectedRole,
       sessionInstructions,
       {
@@ -325,9 +228,7 @@ async function startSession(): Promise<void> {
           micMeter.hidden = false;
           startMicMeter();
           updateLineIndicator(line);
-          if (!session.isUserTurn()) {
-            void playCurrentAgentLine();
-          }
+          void playSessionIntro();
         },
         onAudio: (b64: string, mimeType: string) => {
           modelOutputThisTurn = true;
@@ -613,6 +514,74 @@ function stopScriptedPlayback(interrupted = false): void {
   hasUserSpokenThisTurn = false;
 }
 
+async function playSessionIntro(): Promise<void> {
+  const session = getScriptSession();
+  const currentAudio = audio;
+  if (!session || !speakerTts || !currentAudio || hasPlayedSessionIntro) return;
+
+  hasPlayedSessionIntro = true;
+  stopScriptedPlayback();
+  interruptedScriptLine = false;
+  isScriptedPlaybackActive = true;
+  const token = ++scriptedPlaybackToken;
+  const firstLine = session.getCurrentLine();
+  const isUserFirstSpeaker = firstLine.speaker === session.getUserRole();
+  const introText = isUserFirstSpeaker
+    ? "Line coach here. Start your lines when you're ready."
+    : 'Line coach here.';
+
+  setAgentListening(false);
+  setStatus('Coach is speaking...', 'connected');
+  setBadge('Speaking', 'speaking');
+
+  try {
+    const { audioB64, mimeType } = await speakerTts.synthesiseLine({
+      speaker: 'Line coach',
+      text: introText,
+      persona: 'Warm clear British coaching voice, brief and supportive.',
+    });
+
+    if (token !== scriptedPlaybackToken) return;
+
+    const rateMatch = mimeType.match(/rate=(\d+)/);
+    const rate = rateMatch ? parseInt(rateMatch[1]) : 24000;
+    if (rate !== outputSampleRate) {
+      outputSampleRate = rate;
+      currentAudio.initPlayback(rate);
+    }
+
+    const durationMs = currentAudio.playChunk(audioB64) * 1000;
+    scriptedPlaybackTimer = window.setTimeout(() => {
+      if (token !== scriptedPlaybackToken || interruptedScriptLine) return;
+
+      isScriptedPlaybackActive = false;
+      if (isUserFirstSpeaker) {
+        setAgentListening(true);
+        setStatus('Listening — Your turn', 'connected');
+        setBadge('Listening', 'listening');
+        updateLineIndicator(firstLine);
+        return;
+      }
+
+      void playCurrentAgentLine();
+    }, Math.max(120, durationMs + 120));
+  } catch (err: unknown) {
+    if (token !== scriptedPlaybackToken) return;
+
+    isScriptedPlaybackActive = false;
+    console.error('[LSB] Session intro error:', err);
+    if (isUserFirstSpeaker) {
+      setAgentListening(true);
+      setStatus('Listening — Your turn', 'connected');
+      setBadge('Listening', 'listening');
+      updateLineIndicator(firstLine);
+      return;
+    }
+
+    void playCurrentAgentLine();
+  }
+}
+
 async function playCurrentAgentLine(): Promise<void> {
   const session = getScriptSession();
   const currentAudio = audio;
@@ -627,13 +596,6 @@ async function playCurrentAgentLine(): Promise<void> {
     setStatus('Listening — Your turn', 'connected');
     setBadge('Listening', 'listening');
     updateLineIndicator(line);
-    return;
-  }
-
-  const voiceName = speakerVoiceMap[line.speaker];
-  if (!voiceName) {
-    setStatus(`Error: Missing voice for ${line.speaker}`, 'error');
-    setBadge('Error', 'error');
     return;
   }
 
@@ -652,7 +614,7 @@ async function playCurrentAgentLine(): Promise<void> {
     const { audioB64, mimeType } = await speakerTts.synthesiseLine({
       speaker: line.speaker,
       text: line.text,
-      voiceName,
+      persona: getSpeakerPersona(line.speaker),
     });
 
     if (token !== scriptedPlaybackToken) return;
@@ -826,6 +788,7 @@ function endSession(): void {
   modelOutputThisTurn = false;
   hasUserSpokenThisTurn = false;
   clearUserSpeechTracking();
+  hasPlayedSessionIntro = false;
 
   muteBtn.classList.remove('muted');
   micOn.hidden = false;

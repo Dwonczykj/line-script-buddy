@@ -1,5 +1,5 @@
 import { GoogleGenAI, Modality, type Session, type LiveServerMessage } from '@google/genai';
-import type { ScriptLine } from './script-parser';
+import type { ScriptLine, SpeakerPersonas } from './script-parser';
 
 export interface GeminiCallbacks {
   onAudio: (b64: string, mimeType: string) => void;
@@ -67,6 +67,7 @@ export class GeminiSession {
   constructor(
     private apiKey: string,
     private lines: ScriptLine[],
+    private speakerPersonas: SpeakerPersonas,
     private userRole: string,
     private instructions: string,
     private callbacks: GeminiCallbacks,
@@ -97,12 +98,21 @@ export class GeminiSession {
 
     const allSpeakers = [...new Set(this.lines.map((l) => l.speaker))];
     const partnerRoles = allSpeakers.filter((s) => s !== this.userRole);
+    const partnerPersonas = partnerRoles
+      .map(
+        (role) =>
+          `- "${role}": ${this.speakerPersonas[role] ?? 'Clear natural accent, conversational delivery, and distinct character energy.'}`,
+      )
+      .join('\n');
 
     const systemText = `You are a silent script coach called "Coach". You help track the script while the app handles non-user spoken lines separately.
 
 ROLES:
 - The user is playing: "${this.userRole}"
 - Other script speakers ${partnerRoles.map((r) => `"${r}"`).join(', ')}
+
+NON-USER SPEAKER PERSONAS:
+${partnerPersonas || '- None'}
 
 FULL SCRIPT (${this.lines.length} lines):
 ${fullScript}

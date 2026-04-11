@@ -1,24 +1,9 @@
 import { GoogleGenAI } from '@google/genai';
 
-export const SPEAKER_VOICE_OPTIONS = [
-  { name: 'Charon', label: 'Charon - Informative' },
-  { name: 'Kore', label: 'Kore - Firm' },
-  { name: 'Puck', label: 'Puck - Upbeat' },
-  { name: 'Leda', label: 'Leda - Youthful' },
-  { name: 'Aoede', label: 'Aoede - Breezy' },
-  { name: 'Achernar', label: 'Achernar - Soft' },
-  { name: 'Schedar', label: 'Schedar - Even' },
-  { name: 'Achird', label: 'Achird - Friendly' },
-  { name: 'Sulafat', label: 'Sulafat - Warm' },
-  { name: 'Zephyr', label: 'Zephyr - Bright' },
-] as const;
-
-export type SpeakerVoiceName = (typeof SPEAKER_VOICE_OPTIONS)[number]['name'];
-
 export interface SynthesiseLineParams {
   speaker: string;
   text: string;
-  voiceName: SpeakerVoiceName;
+  persona: string;
 }
 
 export interface SynthesisedLine {
@@ -33,9 +18,11 @@ export class SpeakerTts {
     this.ai = new GoogleGenAI({ apiKey });
   }
 
-  async synthesiseLine({ speaker, text, voiceName }: SynthesiseLineParams): Promise<SynthesisedLine> {
+  async synthesiseLine({ speaker, text, persona }: SynthesiseLineParams): Promise<SynthesisedLine> {
     const prompt = [
       `Character: ${speaker}`,
+      `Voice persona: ${persona}`,
+      'Perform the line using that accent and delivery.',
       'Speak exactly the dialogue line below.',
       'Do not say the character name.',
       'Do not add or remove any words.',
@@ -49,7 +36,7 @@ export class SpeakerTts {
         responseModalities: ['AUDIO'],
         speechConfig: {
           voiceConfig: {
-            prebuiltVoiceConfig: { voiceName },
+            prebuiltVoiceConfig: { voiceName: 'Charon' },
           },
         },
       },
